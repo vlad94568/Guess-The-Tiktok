@@ -218,17 +218,15 @@ function kicked() {
   localStorage.removeItem(LS_KEY);
   show('join');
   $('rejoin-box')?.classList.add('hidden');
-  $('btn-leave-global').classList.add('hidden');
   const err = $('join-error');
   err.textContent = 'The host removed you from the room.';
   err.classList.remove('hidden');
 }
 
 function render() {
-  // These two are outside the view switch on purpose: a phone must be able to escape a
-  // dead room from ANY screen, which is the whole problem this solves.
+  // Outside the view switch on purpose: if the host's screen goes away the phone must
+  // be told from ANY screen, and offered a way out.
   $('host-gone').classList.toggle('hidden', S.hostOnline !== false);
-  $('btn-leave-global').classList.toggle('hidden', !S.code);
 
   if (!S.meta) return;
   const st = S.meta.status;
@@ -386,7 +384,6 @@ function renderReveal(me) {
   // successful rejoin, which left the leave/reset buttons with no click handler — dead
   // in precisely the situation they exist for.
   $('btn-reset').addEventListener('click', clearSession);
-  $('btn-leave-global').addEventListener('click', clearSession);
 
   // Rejoining is OFFERED, never automatic.
   //
@@ -444,7 +441,6 @@ function renderReveal(me) {
     }
   });
 
-  $('btn-leave').addEventListener('click', clearSession);
 
   // Everything is wired and signed in: the button can now actually do something.
   $('btn-join').disabled = false;

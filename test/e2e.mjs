@@ -408,7 +408,7 @@ const p1 = players[0].page;
 await host.ctx.close();
 await p1.waitForSelector('#host-gone:not(.hidden)', { timeout: 25000 }).catch(() => {});
 check(await visible(p1, '#host-gone'), 'phone is told the host closed the game');
-check(await visible(p1, '#btn-leave-global'), 'an escape button is available');
+check(await visible(p1, '#btn-reset'), 'an escape button is available');
 
 // The real test: a plain refresh must land on a usable join screen, not the dead room.
 await p1.reload({ waitUntil: 'domcontentloaded' });
