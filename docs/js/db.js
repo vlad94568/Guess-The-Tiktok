@@ -73,20 +73,22 @@ export function watchConnected(cb) {
 // ROOM LIFECYCLE
 // ===========================================================================
 
-export async function createRoom(code, hostUid, { mode, roundCount, scoring }) {
+export async function createRoom(code, hostUid, { mode, roundCount, scoring, poolSize, historyDepth }) {
   await set(ref(db, P.meta(code)), {
     code,
     hostUid,
     mode,
     roundCount,
     scoring,
+    poolSize,
+    historyDepth,
     status: 'lobby',
     createdAt: serverTimestamp(),
   });
 }
 
 /**
- * Lobby-only edit of the two settings the host can change after the room exists.
+ * Lobby-only edit of the settings the host can change after the room exists.
  *
  * MUST be an update(), never createRoom() again. createRoom() is a set() of the whole meta
  * node, so re-running it to change `mode` also DELETED `hostOnline` — leaving every phone
@@ -94,8 +96,8 @@ export async function createRoom(code, hostUid, { mode, roundCount, scoring }) {
  * window every rule is bounded by. The meta `.validate` requires hasChildren([...]), which
  * an update() satisfies because the rule sees the merged node, not just the patch.
  */
-export const updateSettings = (code, { mode, roundCount, scoring }) =>
-  update(ref(db, P.meta(code)), { mode, roundCount, scoring });
+export const updateSettings = (code, { mode, roundCount, scoring, poolSize, historyDepth }) =>
+  update(ref(db, P.meta(code)), { mode, roundCount, scoring, poolSize, historyDepth });
 
 export const watchMeta = (code, cb) => sub(P.meta(code), cb);
 export const getMeta = async (code) => (await get(ref(db, P.meta(code)))).val();

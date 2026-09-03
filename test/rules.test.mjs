@@ -408,6 +408,46 @@ test('a room can be created with a scoring setting, and without one', async () =
   await asAdmin('rooms/NOSC', 'DELETE');
 });
 
+test('meta bounds poolSize and historyDepth', async () => {
+  // The lobby only offers a fixed menu, but meta is writable by the host directly, so the
+  // rules are what actually stop a room advertising a 50000-deep scan to the helper.
+  for (const [field, good, bad] of [
+    ['poolSize', [5, 100, 500], [4, 501, 0, -1, 'lots', true]],
+    ['historyDepth', [30, 1000, 1200], [29, 1201, 0, -1, 'deep', false]],
+  ]) {
+    for (const v of good) {
+      const r = await write(`rooms/${CODE}/meta/${field}`, HOST, v);
+      assert.ok(OK(r), `${field}=${v} rejected: ${r.status} ${r.text}`);
+    }
+    for (const v of bad) {
+      const r = await write(`rooms/${CODE}/meta/${field}`, HOST, v);
+      assert.ok(DENIED(r), `${field} accepted ${JSON.stringify(v)}: ${r.status} ${r.text}`);
+    }
+  }
+});
+
+test('a room is still valid with no pool settings at all', async () => {
+  // Rooms predating these settings must stay writable; the helper defaults them (see
+  // clampScrapeOptions), which is what keeps their behaviour identical to before.
+  const r = await write('rooms/OLDR/meta', P2, {
+    code: 'OLDR',
+    hostUid: P2,
+    mode: 'reposts',
+    roundCount: 3,
+    status: 'lobby',
+    createdAt: { '.sv': 'timestamp' },
+  });
+  assert.ok(OK(r), `room without pool settings rejected: ${r.status} ${r.text}`);
+  await asAdmin('rooms/OLDR', 'DELETE');
+});
+
+test('a player cannot change the pool settings', async () => {
+  for (const field of ['poolSize', 'historyDepth']) {
+    const r = await write(`rooms/${CODE}/meta/${field}`, P2, 500);
+    assert.ok(DENIED(r), `a player rewrote ${field}: ${r.status} ${r.text}`);
+  }
+});
+
 test('a player cannot change the scoring mid-game', async () => {
   const r = await write(`rooms/${CODE}/meta/scoring`, P2, 'flat');
   assert.ok(DENIED(r), `a player rewrote the scoring: ${r.status} ${r.text}`);

@@ -16,6 +16,8 @@
           "mode": { ".validate": "newData.val() === 'reposts' || newData.val() === 'likes' || newData.val() === 'both'" },
           "roundCount": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 50" },
           "scoring": { ".validate": "newData.val() === 'placement' || newData.val() === 'flat'" },
+          "poolSize": { ".validate": "newData.isNumber() && newData.val() >= 5 && newData.val() <= 500" },
+          "historyDepth": { ".validate": "newData.isNumber() && newData.val() >= 30 && newData.val() <= 1200" },
           "timerSecs": { ".validate": "newData.isNumber()" },
           "hostOnline": { ".validate": "newData.isBoolean()" },
           "createdAt": { ".validate": "newData.val() === now || data.val() === newData.val()" },

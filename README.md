@@ -162,7 +162,8 @@ list from disk — see "What is stored, and when it goes away".
 
 ## Running a game
 
-1. Host opens `host.html`, picks a mode, round count and scoring, and creates a room.
+1. Host opens `host.html`, picks a mode, round count, scoring and how videos are pulled, and
+   creates a room.
 2. Players open `play.html` on their phones, enter the room code, their name and their TikTok
    `@handle`.
 3. Host clicks **Start Game**. Pools are scraped one player at a time; per-player progress and
@@ -197,6 +198,34 @@ and the points actually awarded always agree.
 A room with **no** `scoring` field is played as Classic. That is what rooms created before the
 setting existed were scored as, so an upgrade cannot silently change the maths of a game already
 in progress.
+
+### Where the videos come from
+
+Two lobby settings, stored on the room as `meta.poolSize` and `meta.historyDepth` and sent to
+the helper with every scrape.
+
+**Videos per player** (default 100) — how many ids are kept per person, sampled at random from
+everything found. A player only needs as many as they will own rounds, so this mostly buys
+variety between games rather than a longer game.
+
+**How far back to look** (default 1000) — how deep through someone's reposts/likes to scan
+before sampling. The lists are newest-first, so this is "their most recent N".
+
+> This is a depth through the list, **not a date window**, and it cannot be one. A repost item
+> carries only `createTime` — when the *video* was posted — and the repost cursor is a plain
+> offset, with no "reposted at" anywhere in the response. Filtering by date would drop an old
+> clip someone reposted yesterday, which is the opposite of what the setting means.
+
+Both are clamped server-side by `clampScrapeOptions` (5–500 and 30–1200), because the lobby menu
+is a convenience and a `/scrape` body is just JSON off the network. Out-of-range values are
+logged as clamped rather than silently honoured. Omitting them entirely yields the old constants,
+so a room created before these settings existed behaves exactly as it used to.
+
+Both are part of the **cache key**. Keying on `handle:mode` alone would serve a 25-video entry to
+a host who asked for 200, and the setting would look like it did nothing.
+
+The time budget is unchanged and still governs: `PAGINATION_BUDGET_MS` stops a scan at 30s per
+source, so depth changes how much is collected inside that window, never how long a scrape runs.
 
 ## Hosting topology
 
@@ -346,8 +375,8 @@ a vote simply sorts last. It does **not** work the other way round:
 > total:
 > - Old rules validate a vote as `isString`, so a new site writing `{guess, at}` has every vote
 >   rejected — nobody can answer anything.
-> - `meta/$other: false` rejects the unknown `scoring` field, and that field is part of the
->   room-creation payload, so **no room can be created at all**.
+> - `meta/$other: false` rejects the unknown `scoring`, `poolSize` and `historyDepth` fields,
+>   and those are part of the room-creation payload, so **no room can be created at all**.
 >
 > Neither degrades quietly. Publish `database.rules.json`, then deploy.
 

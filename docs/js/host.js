@@ -133,19 +133,27 @@ async function scraperHealth() {
  *
  * That left 4s of headroom against the old 120s, and 'both' now spends the full likes
  * budget far more often than it used to: excluding already-collected reposts means
- * duplicates no longer count towards MAX_FETCH, so a heavy reposter keeps paging instead of
- * filling up early on ids that were about to be thrown away.
+ * duplicates no longer count towards the fetch cap, so a heavy reposter keeps paging
+ * instead of filling up early on ids that were about to be thrown away.
+ *
+ * The room's historyDepth setting cannot make this worse — PAGINATION_BUDGET_MS stops a
+ * deep scan at 30s per source either way, so depth changes how much is COLLECTED in that
+ * window, never how long it runs.
  *
  * RAISE THIS if PAGINATION_BUDGET_MS or any of the other limits above go up.
  */
 const SCRAPE_TIMEOUT_MS = 180_000;
 
-async function scrape(handle, mode) {
+async function scrape(handle, mode, { poolSize, historyDepth } = {}) {
   try {
     const r = await fetch(`${SCRAPER}/scrape`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ handle, mode }),
+      // Sent from meta, not from the lobby form: the form is the host's live UI and a
+      // reload rebuilds it from defaults, while meta is what the room was actually
+      // created with. Reading the form here would silently scrape with different
+      // settings than the room advertises.
+      body: JSON.stringify({ handle, mode, poolSize, historyDepth }),
       signal: AbortSignal.timeout(SCRAPE_TIMEOUT_MS),
     });
     if (!r.ok) return { ok: false, error: 'scrape_failed' };
@@ -184,6 +192,8 @@ function formSettings() {
     mode: document.querySelector('input[name="mode"]:checked').value,
     roundCount: Number($('round-count').value),
     scoring: document.querySelector('input[name="scoring"]:checked').value,
+    poolSize: Number($('pool-size').value),
+    historyDepth: Number($('history-depth').value),
   };
 }
 
@@ -280,7 +290,10 @@ async function buildPools() {
 
   // Sequential on purpose — never in parallel, rate limiting matters.
   for (const [uid, p] of entries) {
-    const res = await scrape(p.handle, S.meta.mode);
+    const res = await scrape(p.handle, S.meta.mode, {
+      poolSize: S.meta.poolSize,
+      historyDepth: S.meta.historyDepth,
+    });
     if (res.ok && res.videos?.length) {
       await db.writePool(S.code, uid, res.videos);
       // Keep the per-source split locally for the loading screen. It is not written to
@@ -834,7 +847,9 @@ async function sweepMyOldRooms() {
     render();
   });
 
-  for (const el of document.querySelectorAll('input[name="mode"], input[name="scoring"], #round-count'))
+  for (const el of document.querySelectorAll(
+    'input[name="mode"], input[name="scoring"], #round-count, #pool-size, #history-depth'
+  ))
     el.addEventListener('change', pushSettings);
 
   // Delegated: the lobby list is rebuilt on every players event.

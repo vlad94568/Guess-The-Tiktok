@@ -1,6 +1,6 @@
 // Disk cache for scrape results.
 //
-// Keyed `handle:mode`, 24h TTL. The point is that re-running a game (or a host
+// Keyed `handle:mode:poolSize:historyDepth`, 24h TTL. The point is that re-running a game (or a host
 // reloading the page mid-lobby) does not re-scrape TikTok — every avoided scrape
 // is ~10s of browser work and one less request TikTok can rate-limit us for.
 //
@@ -39,13 +39,27 @@ export const TTL_MS = 24 * 60 * 60 * 1000;
  *       and liking it is normal, so v4 entries spent the likes budget on ids that were
  *       then discarded — a v5 pool for the same account is larger and its `sources`
  *       breakdown sums to the total.
+ *   v6: pool size and history depth are per-room settings rather than constants, and both
+ *       are part of the cache KEY — see keyToFile
  */
-export const CACHE_VERSION = 5;
+export const CACHE_VERSION = 6;
 
-/** Filesystem-safe filename for a `handle:mode` key. Handles are already validated
- *  to [A-Za-z0-9._] upstream, but sanitise anyway so a bad key can never escape the dir. */
-function keyToFile(handle, mode) {
-  const safe = `${handle}:${mode}`.replace(/[^a-zA-Z0-9._:-]/g, '_').replace(/:/g, '__');
+/**
+ * Filesystem-safe filename for one scrape result.
+ *
+ * The key includes the POOL SIZE and HISTORY DEPTH, not just handle+mode. Those are room
+ * settings now, and two rooms can ask for the same account with different ones — keying on
+ * handle:mode alone would serve a 25-video entry to a host who asked for 200, or an entry
+ * scraped 100 deep to one who asked for 1000. The result would look like the setting simply
+ * did nothing, which is the hardest kind of bug to see.
+ *
+ * Handles are already validated to [A-Za-z0-9._] upstream and the numbers come from
+ * clampScrapeOptions, but sanitise anyway so a bad key can never escape the directory.
+ */
+function keyToFile(handle, mode, poolSize, historyDepth) {
+  const safe = `${handle}:${mode}:p${poolSize}:d${historyDepth}`
+    .replace(/[^a-zA-Z0-9._:-]/g, '_')
+    .replace(/:/g, '__');
   return path.join(CACHE_DIR, `${safe}.json`);
 }
 
@@ -56,8 +70,8 @@ async function ensureDir() {
 /**
  * @returns {Promise<{videos: string[], savedAt: number} | null>} null when missing/expired/corrupt.
  */
-export async function readCache(handle, mode) {
-  const file = keyToFile(handle, mode);
+export async function readCache(handle, mode, { poolSize, historyDepth } = {}) {
+  const file = keyToFile(handle, mode, poolSize, historyDepth);
   try {
     const raw = await readFile(file, 'utf8');
     const entry = JSON.parse(raw);
@@ -113,9 +127,22 @@ export async function sweepCache() {
   return removed;
 }
 
-export async function writeCache(handle, mode, videos, sources = null) {
+export async function writeCache(handle, mode, videos, sources = null, { poolSize, historyDepth } = {}) {
   await ensureDir();
-  const entry = { version: CACHE_VERSION, handle, mode, videos, sources, savedAt: Date.now() };
-  await writeFile(keyToFile(handle, mode), JSON.stringify(entry, null, 2), 'utf8').catch(() => {});
+  const entry = {
+    version: CACHE_VERSION,
+    handle,
+    mode,
+    poolSize,
+    historyDepth,
+    videos,
+    sources,
+    savedAt: Date.now(),
+  };
+  await writeFile(
+    keyToFile(handle, mode, poolSize, historyDepth),
+    JSON.stringify(entry, null, 2),
+    'utf8'
+  ).catch(() => {});
   return entry;
 }

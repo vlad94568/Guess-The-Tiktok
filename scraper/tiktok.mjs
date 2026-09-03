@@ -106,18 +106,33 @@ export const RESPONSE_FIELDS = {
 // ===========================================================================
 
 const LIMITS = {
-  // Final ids kept per PLAYER, chosen at RANDOM from everything fetched. This is the
-  // target for EVERY mode, not per source: 'both' with private likes must still return
-  // 100 reposts, otherwise that player's pool is half the size of everyone else's.
-  MAX_VIDEOS: 100,
-  // 'both' only: how many to take from each source before backfilling. An even split is
-  // taken first so a player with 400 reposts and 12 likes still gets all 12 likes in,
-  // then whichever source has ids to spare tops the total back up to MAX_VIDEOS.
-  PER_SOURCE_VIDEOS: 50,
-  // Fetch deep before sampling, so the random sample is drawn from someone's whole
-  // history rather than just their recent activity. 1000 is well past what most accounts
-  // have; the time budget below is what actually stops it in practice.
-  MAX_FETCH: 1000,
+  // ---- per-room settings, chosen by the host (see clampScrapeOptions) ----------------
+  //
+  // DEFAULTS, applied when a /scrape body omits them. They are the values this file used
+  // before the settings existed, so an old caller behaves exactly as it always did.
+  //
+  // poolSize    - final ids kept per PLAYER, chosen at RANDOM from everything fetched.
+  //               The target for EVERY mode, not per source: 'both' with private likes
+  //               must still return a full pool of reposts, otherwise that player has
+  //               half the pool of everyone else and can own fewer rounds.
+  // historyDepth- how far back through someone's list to look before sampling. The lists
+  //               are newest-first, so this is "their most recent N reposts/likes".
+  //
+  //               NOT a date window, and it cannot be one: VERIFIED 2026-08-02 a repost
+  //               item carries only createTime (when the VIDEO was posted) and the repost
+  //               cursor is a plain offset. Filtering by date would filter on how old the
+  //               clip is, dropping an ancient video someone reposted yesterday — the
+  //               opposite of what "how far back" means here.
+  DEFAULT_POOL_SIZE: 100,
+  DEFAULT_HISTORY_DEPTH: 1000,
+  // Hard bounds. The host UI offers a short menu of values, but a /scrape body is just
+  // JSON from the network, so these — not the menu — are what actually constrain it.
+  MIN_POOL_SIZE: 5,
+  MAX_POOL_SIZE: 500,
+  MIN_HISTORY_DEPTH: 30,
+  // MAX_PAGES * PAGE_SIZE below. Asking for more than the pager can physically reach
+  // would silently do nothing, so the clamp says so instead.
+  MAX_HISTORY_DEPTH: 1200,
   // A page is ~30 ids and costs ~0.6s including the polite delay, so 1000 ids is ~34
   // pages ≈ 20s per source. This budget is the real limit on depth: whatever has been
   // collected when it expires is what gets sampled.
@@ -137,6 +152,53 @@ const LIMITS = {
   MIN_GAP_MS: 1_500,
   MAX_GAP_MS: 3_000,
 };
+
+/**
+ * Normalise the two per-room settings from an untrusted /scrape body.
+ *
+ * Anything missing, non-numeric or out of range becomes the default or the nearest bound,
+ * so this ALWAYS returns two usable integers and callers never have to check. The host UI
+ * only offers a fixed menu, but the body is plain JSON off the network — the menu is a
+ * convenience, this is the actual constraint.
+ *
+ * Returned alongside the values is whether either was adjusted, which the server logs: a
+ * silently clamped request looks identical to an honoured one otherwise, and "I asked for
+ * 5000 and got 1200" is exactly the kind of thing that wastes an evening.
+ */
+export function clampScrapeOptions({ poolSize, historyDepth } = {}) {
+  const clamp = (raw, def, min, max) => {
+    // ABSENT means "use the default", and it has to be caught before Number() gets near it:
+    // Number(null), Number('') and Number([]) are all 0, NOT NaN, so a missing field would
+    // otherwise read as a request for zero and clamp to the MINIMUM. A room created before
+    // these settings existed sends exactly that, and would silently get the shallowest
+    // possible scan instead of the behaviour it used to have.
+    if (raw === undefined || raw === null || raw === '') return { value: def, adjusted: false };
+    // Anything that is not a number or a numeric string is junk, not a value to coerce.
+    if (typeof raw !== 'number' && typeof raw !== 'string') return { value: def, adjusted: true };
+    const n = Math.floor(Number(raw));
+    if (!Number.isFinite(n)) return { value: def, adjusted: true };
+    return { value: Math.min(Math.max(n, min), max), adjusted: n < min || n > max };
+  };
+
+  const pool = clamp(poolSize, LIMITS.DEFAULT_POOL_SIZE, LIMITS.MIN_POOL_SIZE, LIMITS.MAX_POOL_SIZE);
+  const depth = clamp(
+    historyDepth,
+    LIMITS.DEFAULT_HISTORY_DEPTH,
+    LIMITS.MIN_HISTORY_DEPTH,
+    LIMITS.MAX_HISTORY_DEPTH
+  );
+
+  // Looking at fewer videos than we intend to keep is not a meaningful request — the
+  // sample would just be "everything we found". Raise the depth to match rather than
+  // quietly handing back a pool smaller than the host asked for.
+  const historyDepthFinal = Math.max(depth.value, pool.value);
+
+  return {
+    poolSize: pool.value,
+    historyDepth: historyDepthFinal,
+    adjusted: pool.adjusted || depth.adjusted || historyDepthFinal !== depth.value,
+  };
+}
 
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -388,9 +450,9 @@ async function openProfile(ctx, handle) {
  *
  * @returns {Promise<{ids: string[], deadRoute: boolean, pages: object[], skipped: number}>}
  */
-async function paginate(page, route, template, secUid, exclude = []) {
+async function paginate(page, route, template, secUid, { maxFetch, exclude = [] } = {}) {
   return page.evaluate(
-    async ({ origin, route, template, secUid, limits, fields, exclude }) => {
+    async ({ origin, route, template, secUid, limits, fields, exclude, maxFetch }) => {
       const ids = [];
       const claimed = new Set(exclude); // ids a previous source already took
       const seen = new Set(exclude); // claimed + everything taken this pass
@@ -452,7 +514,7 @@ async function paginate(page, route, template, secUid, exclude = []) {
           statusCode: body?.[fields.STATUS_CODE],
         });
 
-        if (ids.length >= limits.MAX_FETCH) break;
+        if (ids.length >= maxFetch) break;
         if (!body?.[fields.HAS_MORE] || items.length === 0) break;
 
         // CRITICAL: echo the server's cursor verbatim. reposts = integer offset,
@@ -462,9 +524,9 @@ async function paginate(page, route, template, secUid, exclude = []) {
         await new Promise((r) => setTimeout(r, limits.INTER_PAGE_DELAY_MS));
       }
 
-      return { ids: ids.slice(0, limits.MAX_FETCH), deadRoute, pages, skipped };
+      return { ids: ids.slice(0, maxFetch), deadRoute, pages, skipped };
     },
-    { origin: ROUTES.ORIGIN, route, template, secUid, limits: LIMITS, fields: RESPONSE_FIELDS, exclude }
+    { origin: ROUTES.ORIGIN, route, template, secUid, limits: LIMITS, fields: RESPONSE_FIELDS, exclude, maxFetch }
   );
 }
 
@@ -520,7 +582,7 @@ async function domFallback(page) {
  * recency would actually filter by how old the video is — excluding an old clip someone
  * reposted yesterday, which is the opposite of the intent.
  */
-async function collectReposts(page, info, template) {
+async function collectReposts(page, info, template, maxFetch) {
   if (!template) {
     // Could not harvest device params; try the one grid that does render.
     const dom = await domFallback(page);
@@ -528,7 +590,7 @@ async function collectReposts(page, info, template) {
     throw new ScrapeError(ERRORS.REPOSTS_UNSUPPORTED);
   }
 
-  const { ids, deadRoute } = await paginate(page, ROUTES.REPOSTS, template, info.secUid);
+  const { ids, deadRoute } = await paginate(page, ROUTES.REPOSTS, template, info.secUid, { maxFetch });
 
   // The repost route itself is gone / renamed -> the feature is unsupported, which is
   // a different problem from "this user has no reposts".
@@ -550,7 +612,7 @@ async function collectReposts(page, info, template) {
  * merge time) means the budget is spent finding videos this pool does not already have.
  * `stats.overlap` reports how many were dropped, for the operator console.
  */
-async function collectLikes(page, info, template, exclude = [], stats = {}) {
+async function collectLikes(page, info, template, { maxFetch, exclude = [], stats = {} } = {}) {
   // NON-NEGOTIABLE: check openFavorite BEFORE calling the endpoint.
   // VERIFIED 2026-08-01: with private likes the endpoint returns HTTP 200,
   // statusCode 0, hasMore true and an EMPTY itemList — byte-identical to a user
@@ -566,7 +628,7 @@ async function collectLikes(page, info, template, exclude = [], stats = {}) {
   // recent like is from 2023: the window matched exactly one page, so the "random 50"
   // was in fact the same 30 old videos every single game. Drawing from everything is
   // both fairer and one pagination pass cheaper.
-  const { ids, skipped } = await paginate(page, ROUTES.LIKES, template, info.secUid, exclude);
+  const { ids, skipped } = await paginate(page, ROUTES.LIKES, template, info.secUid, { maxFetch, exclude });
   stats.overlap = skipped;
   return ids;
 }
@@ -622,9 +684,15 @@ function mergePools(pools, perSource, max) {
  * Resolve a handle + mode into TikTok video ids.
  * Always resolves — never throws — to `{ok:true, videos}` or `{ok:false, error}`.
  *
- * @param {{handle: string, mode: 'likes'|'reposts'|'both'}} opts
+ * `poolSize` and `historyDepth` are the host's per-room settings. Callers should have run
+ * them through clampScrapeOptions already; passing raw or missing values is safe because
+ * this runs them through it again rather than trusting the caller.
+ *
+ * @param {{handle: string, mode: 'likes'|'reposts'|'both', poolSize?: number, historyDepth?: number}} opts
  */
-export async function scrape({ handle, mode }) {
+export async function scrape({ handle, mode, poolSize, historyDepth }) {
+  const opts = clampScrapeOptions({ poolSize, historyDepth });
+  const maxFetch = opts.historyDepth;
   let page = null;
   try {
     const ctx = await getContext();
@@ -638,17 +706,17 @@ export async function scrape({ handle, mode }) {
     // working union, which is exactly the confusion this reports away.
     const sources = {};
 
-    // Every mode aims for the SAME MAX_VIDEOS total. A single-source mode takes the whole
+    // Every mode aims for the SAME poolSize total. A single-source mode takes the whole
     // allowance from that one source rather than half of it.
     if (mode === 'reposts') {
-      videos = sample(await collectReposts(page, info, template), LIMITS.MAX_VIDEOS);
+      videos = sample(await collectReposts(page, info, template, maxFetch), opts.poolSize);
       sources.reposts = videos.length;
     } else if (mode === 'likes') {
-      videos = sample(await collectLikes(page, info, template), LIMITS.MAX_VIDEOS);
+      videos = sample(await collectLikes(page, info, template, { maxFetch }), opts.poolSize);
       sources.likes = videos.length;
     } else {
       // mode 'both' = an even 50/50 split where possible, then backfilled from whichever
-      // source has ids to spare, so the total still reaches MAX_VIDEOS.
+      // source has ids to spare, so the total still reaches poolSize.
       //
       // A failure in ONE half is tolerated as long as
       // the other half yields something — a player with public reposts and private
@@ -666,11 +734,15 @@ export async function scrape({ handle, mode }) {
       // handed to the likes pass as an exclusion set, so likes only ever contributes
       // videos the pool does not already have. Without that, the likes half spends its
       // budget on ids that mergePools throws away, and a heavy reposter ends up with a
-      // pool well short of MAX_VIDEOS.
-      const reposts = await collectReposts(page, info, template).catch((e) => e);
+      // pool well short of poolSize.
+      const reposts = await collectReposts(page, info, template, maxFetch).catch((e) => e);
       const repostIds = Array.isArray(reposts) ? reposts : [];
       const likeStats = {};
-      const likes = await collectLikes(page, info, template, repostIds, likeStats).catch((e) => e);
+      const likes = await collectLikes(page, info, template, {
+        maxFetch,
+        exclude: repostIds,
+        stats: likeStats,
+      }).catch((e) => e);
       if (likeStats.overlap) {
         console.log(`[scrape]   likes overlapping reposts, skipped: ${likeStats.overlap}`);
       }
@@ -684,7 +756,10 @@ export async function scrape({ handle, mode }) {
 
       const repostPool = repostIds;
       const likePool = Array.isArray(likes) ? likes : [];
-      videos = mergePools([repostPool, likePool], LIMITS.PER_SOURCE_VIDEOS, LIMITS.MAX_VIDEOS);
+      // Half the pool from each source before backfilling, so neither can crowd the other
+      // out. Derived from the room's setting rather than a constant — a host who asked for
+      // 30 videos should get a 15/15 split, not the old fixed 50.
+      videos = mergePools([repostPool, likePool], Math.ceil(opts.poolSize / 2), opts.poolSize);
 
       // Report what each source CONTRIBUTED to the final list, not how much it fetched —
       // the loading screen is there to show that 'both' really was both. These two now

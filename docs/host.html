@@ -82,6 +82,38 @@
               </label>
             </fieldset>
           </div>
+
+          <div style="flex: 1 1 260px">
+            <fieldset>
+              <legend>Where the videos come from</legend>
+
+              <label for="pool-size">Videos per player</label>
+              <select id="pool-size">
+                <option value="25">25 — quick game</option>
+                <option value="50">50</option>
+                <option value="100" selected>100 — recommended</option>
+                <option value="200">200 — big room</option>
+              </select>
+              <p class="muted small">
+                How many are kept per person, picked at random from everything found. Each
+                player only needs as many as they'll own rounds, so more mainly means more
+                variety between games.
+              </p>
+
+              <label for="history-depth" style="margin-top: 14px; display: block">How far back to look</label>
+              <select id="history-depth">
+                <option value="100">Recent only — last 100</option>
+                <option value="250">Last 250</option>
+                <option value="500">Last 500</option>
+                <option value="1000" selected>Everything — up to 1000</option>
+              </select>
+              <p class="muted small">
+                How deep through someone's reposts and likes to scan before picking. Recent
+                only is faster and favours what they're into lately; Everything draws from
+                their whole history.
+              </p>
+            </fieldset>
+          </div>
         </div>
 
         <h2>Players joined — <span id="player-count">0</span></h2>
