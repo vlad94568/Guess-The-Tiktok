@@ -930,3 +930,15 @@ test('a realistic game: rounds generate, votes score, leaderboard ranks', () => 
   // 6 rounds x (3 + 2) points per round = 30 handed out
   assert.equal(board.reduce((n, r) => n + r.score, 0), 30);
 });
+
+test('already-played videos are only dealt once the fresh ones run out', () => {
+  const pools = { a: pool('a', 4), b: pool('b', 4) };
+  const played = new Set(['a1', 'a2', 'b1', 'b2']);
+  for (let seed = 1; seed <= 50; seed++) {
+    const short = generateRounds({ pools, roundCount: 4, played }, seeded(seed));
+    assert.equal(short.rounds.length, 4);
+    assert.ok(short.rounds.every((r) => !played.has(r.videoId)));
+    // Needs every video, so repeats are allowed rather than the game being cut short.
+    assert.equal(generateRounds({ pools, roundCount: 8, played }, seeded(seed)).rounds.length, 8);
+  }
+});

@@ -289,6 +289,18 @@ log(`  waiting on: ${pending}`);
 check(/\d+\s+players?\s+still to vote/i.test(pending), 'host shows how many are still to vote');
 check(!/Player[12]/.test(pending), 'host does not name who is still to vote');
 
+// A refresh used to create a new room and delete this one, scores and all.
+const headerBefore = await text(host.page, '#view-playing .host-header');
+host.page.once('dialog', (d) => d.accept());
+await host.page.reload({ waitUntil: 'domcontentloaded' });
+await host.page
+  .waitForFunction(() => /^Round 2 of/.test(document.querySelector('#view-playing:not(.hidden) .host-header')?.innerText || ''), { timeout: 20000 })
+  .catch(() => {});
+check((await host.page.locator('#room-code').textContent()) === code, 'host refresh resumes the same room');
+check((await text(host.page, '#view-playing .host-header')) === headerBefore, 'host refresh resumes the same round');
+await players[0].page.waitForSelector('#host-gone', { state: 'hidden', timeout: 15000 }).catch(() => {});
+check(!(await visible(players[0].page, '#host-gone')), 'phones are not left saying the host has gone');
+
 await host.page.click('#btn-reveal');
 await host.page.waitForSelector('#view-reveal:not(.hidden)', { timeout: 20000 });
 check(true, '"Reveal now" locks and reveals without any vote');

@@ -26,6 +26,7 @@ const S = {
   // null = unknown (a room made by an older build has no flag); only an explicit
   // `false` means the host has actually gone.
   hostOnline: null,
+  closed: false, // the room itself has been deleted
   // Has this phone ever seen its own player node? Guards the kick detection below.
   seenMyself: false,
   sittingOut: false,
@@ -76,7 +77,8 @@ async function doJoin(code, name, handle) {
 
 function attachRoom(code) {
   db.watchMeta(code, (m) => {
-    if (!m) return fatal('The host closed this room.');
+    S.closed = !m;
+    if (!m) return render(); // keeps the last screen, under the "host closed the game" notice
     S.meta = m;
     render();
   });
@@ -85,9 +87,12 @@ function attachRoom(code) {
     // once this phone has actually SEEN itself in the room — the first players event can
     // arrive before the join write has landed, and firing on that would throw a phone off
     // a room it was in the middle of joining.
-    if (S.seenMyself && !p[S.uid] && S.meta) {
-      S.players = p;
-      return kicked();
+    //
+    // A deleted room empties the player list too, so the ban is what tells the two apart.
+    // The host always writes it before removing the player.
+    if (S.seenMyself && !p[S.uid]) {
+      db.isBanned(code, S.uid).then((banned) => banned && S.code === code && kicked());
+      return;
     }
     if (p[S.uid]) S.seenMyself = true;
     S.players = p;
@@ -226,7 +231,7 @@ function kicked() {
 function render() {
   // Outside the view switch on purpose: if the host's screen goes away the phone must
   // be told from ANY screen, and offered a way out.
-  $('host-gone').classList.toggle('hidden', S.hostOnline !== false);
+  $('host-gone').classList.toggle('hidden', !S.closed && S.hostOnline !== false);
 
   if (!S.meta) return;
   const st = S.meta.status;
@@ -236,6 +241,8 @@ function render() {
     show('lobby');
     $('lobby-name').textContent = me?.name ?? '';
     $('lobby-handle').textContent = '@' + (me?.handle ?? '');
+    // Reset explicitly: after "Play again" this still held the previous game's loading text.
+    $('lobby-note').textContent = 'Waiting for the host to start.';
     return;
   }
   if (st === 'loading') {
@@ -394,7 +401,7 @@ function renderReveal(me) {
   if (saved?.code) {
     const meta = await db.getMeta(saved.code);
     const players = meta ? await db.getPlayers(saved.code) : {};
-    const dead = meta?.hostOnline === false;
+    const dead = !meta || meta.hostOnline === false; // a closed lobby deletes its room
     const alive = meta && players[S.uid] && !dead;
 
     if (alive) {

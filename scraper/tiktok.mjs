@@ -145,6 +145,9 @@ const LIMITS = {
   PAGE_SIZE: 30, // what TikTok's own client asks for
   MAX_PAGES: 40, // 40 * 30 = 1200, comfortably above MAX_FETCH
   INTER_PAGE_DELAY_MS: 400,
+  // Cap on a single item_list request. Without it one request that never answers hangs the
+  // scrape forever, and since scrapes run one at a time, everybody queued behind it too.
+  PAGE_FETCH_TIMEOUT_MS: 10_000,
   PROFILE_GOTO_TIMEOUT_MS: 40_000,
   HYDRATION_SETTLE_MS: 5_000, // blob + template request both land well inside this
   TEMPLATE_WAIT_MS: 8_000,
@@ -475,7 +478,10 @@ async function paginate(page, route, template, secUid, { maxFetch, exclude = [] 
         let body = null;
         let raw = '';
         try {
-          const res = await fetch(`${origin}${route}?${qs}`, { credentials: 'include' });
+          const res = await fetch(`${origin}${route}?${qs}`, {
+            credentials: 'include',
+            signal: AbortSignal.timeout(limits.PAGE_FETCH_TIMEOUT_MS),
+          });
           raw = await res.text();
           body = JSON.parse(raw);
         } catch {
@@ -550,20 +556,26 @@ function sample(items, n) {
  * Last-resort fallback. Only useful for reposts — the Videos/Liked grids never
  * hydrate in headless Chromium (0 anchors after 15s of scrolling on every account
  * tested). Do not add scrolling here expecting it to help; it does not.
+ *
+ * VERIFIED 2026-12-03: "never" is no longer true. On a fresh browser profile the Videos
+ * grid DOES render, and it holds the player's OWN uploads. Those are not reposts, and they
+ * show the player's username on screen, so links by the profile's owner are skipped.
  */
-async function domFallback(page) {
+async function domFallback(page, handle) {
   return page
     .evaluate(
-      ({ sel, reSrc }) => {
+      ({ sel, reSrc, own }) => {
         const re = new RegExp(reSrc);
         const out = [];
         for (const a of document.querySelectorAll(sel)) {
-          const m = (a.getAttribute('href') || '').match(re);
+          const href = a.getAttribute('href') || '';
+          if (href.toLowerCase().includes(own)) continue;
+          const m = href.match(re);
           if (m && !out.includes(m[1])) out.push(m[1]);
         }
         return out;
       },
-      { sel: SELECTORS.VIDEO_ANCHOR, reSrc: SELECTORS.VIDEO_ID_FROM_HREF.source }
+      { sel: SELECTORS.VIDEO_ANCHOR, reSrc: SELECTORS.VIDEO_ID_FROM_HREF.source, own: `/@${handle.toLowerCase()}/` }
     )
     .catch(() => []);
 }
@@ -582,23 +594,26 @@ async function domFallback(page) {
  * recency would actually filter by how old the video is — excluding an old clip someone
  * reposted yesterday, which is the opposite of the intent.
  */
-async function collectReposts(page, info, template, maxFetch) {
+async function collectReposts(page, info, template, maxFetch, handle) {
   if (!template) {
     // Could not harvest device params; try the one grid that does render.
-    const dom = await domFallback(page);
+    const dom = await domFallback(page, handle);
     if (dom.length) return dom;
     throw new ScrapeError(ERRORS.REPOSTS_UNSUPPORTED);
   }
 
-  const { ids, deadRoute } = await paginate(page, ROUTES.REPOSTS, template, info.secUid, { maxFetch });
+  const { ids, deadRoute, pages } = await paginate(page, ROUTES.REPOSTS, template, info.secUid, { maxFetch });
 
   // The repost route itself is gone / renamed -> the feature is unsupported, which is
   // a different problem from "this user has no reposts".
   if (deadRoute) throw new ScrapeError(ERRORS.REPOSTS_UNSUPPORTED);
 
-  if (ids.length === 0) {
-    const dom = await domFallback(page);
+  // No readable answer at all (empty body, block page, timeout) is NOT the same as "no
+  // reposts". Only a real reply that lists nothing means this account has none.
+  if (pages.length === 0) {
+    const dom = await domFallback(page, handle);
     if (dom.length) return dom;
+    throw new ScrapeError(ERRORS.BLOCKED, 'repost list gave no readable reply');
   }
   return ids;
 }
@@ -628,7 +643,8 @@ async function collectLikes(page, info, template, { maxFetch, exclude = [], stat
   // recent like is from 2023: the window matched exactly one page, so the "random 50"
   // was in fact the same 30 old videos every single game. Drawing from everything is
   // both fairer and one pagination pass cheaper.
-  const { ids, skipped } = await paginate(page, ROUTES.LIKES, template, info.secUid, { maxFetch, exclude });
+  const { ids, skipped, pages } = await paginate(page, ROUTES.LIKES, template, info.secUid, { maxFetch, exclude });
+  if (pages.length === 0) throw new ScrapeError(ERRORS.BLOCKED, 'likes list gave no readable reply');
   stats.overlap = skipped;
   return ids;
 }
@@ -709,7 +725,7 @@ export async function scrape({ handle, mode, poolSize, historyDepth }) {
     // Every mode aims for the SAME poolSize total. A single-source mode takes the whole
     // allowance from that one source rather than half of it.
     if (mode === 'reposts') {
-      videos = sample(await collectReposts(page, info, template, maxFetch), opts.poolSize);
+      videos = sample(await collectReposts(page, info, template, maxFetch, handle), opts.poolSize);
       sources.reposts = videos.length;
     } else if (mode === 'likes') {
       videos = sample(await collectLikes(page, info, template, { maxFetch }), opts.poolSize);
@@ -735,7 +751,7 @@ export async function scrape({ handle, mode, poolSize, historyDepth }) {
       // videos the pool does not already have. Without that, the likes half spends its
       // budget on ids that mergePools throws away, and a heavy reposter ends up with a
       // pool well short of poolSize.
-      const reposts = await collectReposts(page, info, template, maxFetch).catch((e) => e);
+      const reposts = await collectReposts(page, info, template, maxFetch, handle).catch((e) => e);
       const repostIds = Array.isArray(reposts) ? reposts : [];
       const likeStats = {};
       const likes = await collectLikes(page, info, template, {

@@ -41,8 +41,9 @@ export const TTL_MS = 24 * 60 * 60 * 1000;
  *       breakdown sums to the total.
  *   v6: pool size and history depth are per-room settings rather than constants, and both
  *       are part of the cache KEY — see keyToFile
+ *   v7: a player with no reposts no longer gets their own uploads passed off as reposts
  */
-export const CACHE_VERSION = 6;
+export const CACHE_VERSION = 7;
 
 /**
  * Filesystem-safe filename for one scrape result.

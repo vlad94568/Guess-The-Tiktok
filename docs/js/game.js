@@ -115,6 +115,7 @@ export function ordinal(n) {
  * @param {Object} opts
  * @param {Record<string,string[]>} opts.pools  - { uid: [videoId, ...] }, only players whose scrape succeeded
  * @param {number} opts.roundCount              - requested number of rounds
+ * @param {Iterable<string>} [opts.played]      - videoIds used in earlier games; dealt last, never excluded
  * @param {() => number} [rng]                  - injectable RNG, defaults to Math.random
  * @returns {{
  *   rounds: Array<{videoId: string, ownerUid: string}>,
@@ -127,7 +128,7 @@ export function ordinal(n) {
  *   message: string|null
  * }}
  */
-export function generateRounds({ pools, roundCount } = {}, rng = Math.random) {
+export function generateRounds({ pools, roundCount, played } = {}, rng = Math.random) {
   const safePools = pools && typeof pools === 'object' ? pools : {};
 
   const requested =
@@ -159,7 +160,16 @@ export function generateRounds({ pools, roundCount } = {}, rng = Math.random) {
   // same videos game after game.
   const eligibleOwners = shuffle([...usable.keys()], rng);
   const deck = new Map(); // uid -> shuffled videoIds
-  for (const uid of eligibleOwners) deck.set(uid, shuffle(usable.get(uid), rng));
+  // Already-played videos go to the BOTTOM of the deck rather than out of it, so "Play again"
+  // avoids repeats without a small pool ever running short because of it.
+  const seenBefore = new Set(played || []);
+  for (const uid of eligibleOwners) {
+    const cards = shuffle(usable.get(uid), rng);
+    deck.set(uid, [
+      ...cards.filter((id) => !seenBefore.has(id)),
+      ...cards.filter((id) => seenBefore.has(id)),
+    ]);
+  }
 
   // --- 3. decide HOW MANY rounds each owner gets: EXACTLY THE SAME NUMBER each.
   //

@@ -61,6 +61,7 @@ const S = {
   advancing: false, // re-entrancy guard around the lock/score/reveal transition
   deleteArmed: false, // is the room set to delete itself when this host disconnects?
   unsubRound: [],
+  played: new Set(), // videoIds used by earlier games in this tab, so "Play again" avoids repeats
 };
 
 // ===========================================================================
@@ -128,10 +129,11 @@ async function scraperHealth() {
  *   8s   template donor wait      (TEMPLATE_WAIT_MS)
  *   30s  reposts pagination       (PAGINATION_BUDGET_MS)
  *   30s  likes pagination         (PAGINATION_BUDGET_MS again — 'both' runs them serially)
+ *   20s  one last slow page each  (PAGE_FETCH_TIMEOUT_MS, can overrun both budgets)
  *   ---
- *   116s
+ *   136s
  *
- * That left 4s of headroom against the old 120s, and 'both' now spends the full likes
+ * The old 120s could not cover that, and 'both' now spends the full likes
  * budget far more often than it used to: excluding already-collected reposts means
  * duplicates no longer count towards the fetch cap, so a heavy reposter keeps paging
  * instead of filling up early on ids that were about to be thrown away.
@@ -188,9 +190,12 @@ const randomCode = () =>
 
 /** The lobby form's current settings, in the shape db.createRoom/updateSettings want. */
 function formSettings() {
+  // The rules reject anything outside 1-50, and a cleared box reads as 0, so a half-typed
+  // number must be tidied here or the write fails and the host sees a scary error.
+  const rounds = Math.floor(Number($('round-count').value)) || 10;
   return {
     mode: document.querySelector('input[name="mode"]:checked').value,
-    roundCount: Number($('round-count').value),
+    roundCount: Math.min(50, Math.max(1, rounds)),
     scoring: document.querySelector('input[name="scoring"]:checked').value,
     poolSize: Number($('pool-size').value),
     historyDepth: Number($('history-depth').value),
@@ -207,6 +212,17 @@ async function createRoom() {
     return code;
   }
   throw new Error('Could not allocate a free room code.');
+}
+
+/** Put a resumed room's settings back into the lobby form, which a reload reset to defaults. */
+function fillForm(meta) {
+  for (const name of ['mode', 'scoring']) {
+    const el = document.querySelector(`input[name="${name}"][value="${meta[name]}"]`);
+    if (el) el.checked = true;
+  }
+  if (meta.roundCount) $('round-count').value = meta.roundCount;
+  if (meta.poolSize) $('pool-size').value = meta.poolSize;
+  if (meta.historyDepth) $('history-depth').value = meta.historyDepth;
 }
 
 /**
@@ -281,6 +297,7 @@ const esc = (s) =>
 const poolBreakdown = {};
 
 async function buildPools() {
+  $('fatal').classList.add('hidden'); // an earlier failed start must not linger over this one
   await db.setStatus(S.code, 'loading');
   $('loading-note').innerHTML = ''; // a previous game's notice must not leak into this one
   const entries = Object.entries(S.players);
@@ -310,10 +327,15 @@ async function buildPools() {
   }
 
   const pools = await db.readPools(S.code);
-  const plan = generateRounds({ pools, roundCount: S.meta.roundCount });
+  const plan = generateRounds({ pools, roundCount: S.meta.roundCount, played: S.played });
 
-  if (plan.available === 0) {
-    fatal('No usable videos for anybody — cannot start. Check the per-player errors above.');
+  // With videos from only one person, every round has the same answer.
+  if (plan.eligibleOwners.length < 2) {
+    const why = Object.values(S.players)
+      .filter((p) => p.poolStatus === 'error')
+      .map((p) => `${p.name}: ${errorText(p.poolError).toLowerCase()}`)
+      .join('; ');
+    fatal(`Need videos from at least 2 players to start.${why ? ` ${why}.` : ''}`);
     await db.setStatus(S.code, 'lobby');
     return;
   }
@@ -323,6 +345,7 @@ async function buildPools() {
     $('loading-note').innerHTML =
       `<div class="notice notice-warn host-big">${esc(plan.message)}</div>`;
 
+  for (const r of plan.rounds) S.played.add(r.videoId);
   S.totalRounds = plan.rounds.length;
   await db.writePlan(S.code, plan.rounds);
   await db.setCurrentRound(S.code, 0);
@@ -434,6 +457,17 @@ function maybeLock() {
 async function lockAndReveal() {
   if (S.advancing) return; // guard against the votes watcher firing twice
   S.advancing = true;
+  try {
+    await scoreAndReveal();
+    $('fatal').classList.add('hidden'); // a retry that worked clears the error it was retrying
+  } catch (e) {
+    // Release the guard, or "Reveal now" would stay dead for the rest of the round.
+    S.advancing = false;
+    fatal(`Could not reveal the round: ${e.message}. Press "Reveal now" to try again.`);
+  }
+}
+
+async function scoreAndReveal() {
   await db.setRoundPhase(S.code, S.round, 'locked');
 
   // claimScoring is an atomic transaction that succeeds exactly once per round across
@@ -717,6 +751,26 @@ const forgetMyRooms = (codes) => {
 };
 
 /**
+ * Offer to carry on with a game this browser was hosting, e.g. after a refresh.
+ *
+ * Asked BEFORE sweepMyOldRooms, which would otherwise delete the live game along with the
+ * abandoned ones: from the database, a refreshed host and a vanished one look identical.
+ *
+ * @returns {Promise<{code: string, meta: object} | null>}
+ */
+async function offerResume() {
+  for (const code of readMyRooms().reverse()) {
+    const meta = await db.getMeta(code);
+    if (meta?.hostUid !== S.uid || !['loading', 'playing'].includes(meta.status)) continue;
+    // Past 12h the rules make the room read-only, so it could not be played anyway.
+    if (meta.createdAt + 12 * 60 * 60 * 1000 < Date.now()) continue;
+    if (confirm(`Game ${code} is still going. Carry on with it?\n\nCancel ends it and starts a new room.`))
+      return { code, meta };
+  }
+  return null;
+}
+
+/**
  * Delete rooms this browser created and then abandoned mid-game.
  *
  * A room in 'loading' or 'playing' is never armed to self-destruct (see DISPOSABLE), so a
@@ -729,8 +783,8 @@ const forgetMyRooms = (codes) => {
  * Must be started BEFORE the new room is created, so the list it snapshots cannot contain
  * the room this session is about to use.
  */
-async function sweepMyOldRooms() {
-  const codes = readMyRooms();
+async function sweepMyOldRooms(keep) {
+  const codes = readMyRooms().filter((c) => c !== keep);
   if (!codes.length) return;
 
   const done = [];
@@ -785,12 +839,24 @@ async function sweepMyOldRooms() {
     }
   });
 
-  // Started before createRoom so the list it reads cannot contain this session's room.
-  // Fire and forget: a slow sweep must not hold up the join code appearing on screen.
-  sweepMyOldRooms().catch((e) => console.warn('room cleanup:', e.message));
+  let resumed = null;
+  try {
+    resumed = await offerResume();
+    // Started before createRoom so the list it reads cannot contain this session's room.
+    // Fire and forget: a slow sweep must not hold up the join code appearing on screen.
+    sweepMyOldRooms(resumed?.code).catch((e) => console.warn('room cleanup:', e.message));
+  } catch (e) {
+    // Could not tell whether a game is live, so do not sweep: that might delete it.
+    console.warn('could not check for a game to resume:', e.message);
+  }
 
   try {
-    S.code = await createRoom();
+    if (resumed) {
+      fillForm(resumed.meta);
+      // The page that was fetching videos is gone, so that step has to start over.
+      if (resumed.meta.status === 'loading') await db.setStatus(resumed.code, 'lobby');
+    }
+    S.code = resumed?.code ?? (await createRoom());
     rememberMyRoom(S.code);
   } catch (e) {
     const denied = /PERMISSION_DENIED/i.test(e.message || '');
