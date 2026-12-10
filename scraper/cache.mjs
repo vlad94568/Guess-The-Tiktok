@@ -17,7 +17,8 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-export const CACHE_DIR = path.join(HERE, '.cache');
+// WHOSE_TIKTOK_DATA_DIR: the desktop app's per-user data folder (its install folder is read-only).
+export const CACHE_DIR = process.env.WHOSE_TIKTOK_DATA_DIR || path.join(HERE, '.cache');
 export const TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -146,4 +147,21 @@ export async function writeCache(handle, mode, videos, sources = null, { poolSiz
     'utf8'
   ).catch(() => {});
   return entry;
+}
+
+/**
+ * Delete EVERY scrape result, expired or not. The desktop app runs this when it quits —
+ * the same "game over = data gone" rule STOP - End game.cmd enforces. The browser profile
+ * (cookies only, nothing about players) is a directory and is left alone.
+ *
+ * @returns {Promise<number>} how many files were removed
+ */
+export async function purgeCache() {
+  let removed = 0;
+  for (const name of await readdir(CACHE_DIR).catch(() => [])) {
+    if (!name.endsWith('.json')) continue;
+    await rm(path.join(CACHE_DIR, name), { force: true }).catch(() => {});
+    removed++;
+  }
+  return removed;
 }

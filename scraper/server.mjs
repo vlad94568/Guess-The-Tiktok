@@ -187,27 +187,57 @@ app.use((err, req, res, _next) => {
   res.json({ ok: false, error: ERRORS.BLOCKED });
 });
 
-const server = app.listen(PORT, '127.0.0.1', () => {
-  console.log(`[server] whose-tiktok listening on http://localhost:${PORT}`);
-  console.log(`[server] host screen: http://localhost:${PORT}/host.html`);
-  console.log(`[server] cors: localhost:* + ${GH_PAGES_ORIGIN}`);
-  // Bin any scrape results that can no longer be served. They hold player handles and
-  // video ids, so there is no reason to keep them sitting on disk between games.
-  sweepCache()
-    .then((n) => n && console.log(`[server] cache: removed ${n} stale entr${n === 1 ? 'y' : 'ies'}`))
-    .catch(() => {});
-  // Cold-start the browser once, in the background, so the first real scrape is not
-  // paying for the launch. /health reports "cold" until this resolves.
-  warmup()
-    .then(() => console.log('[server] browser ready'))
-    .catch((e) => console.error('[server] browser warmup failed:', String(e?.message || e)));
-});
+/**
+ * Start listening. Resolves once the port is bound; rejects (e.g. EADDRINUSE) if it cannot be.
+ * The CLI below calls this; the desktop app (app/main.mjs) calls it in-process.
+ *
+ * @returns {Promise<{ server: import('node:http').Server, stop: () => Promise<void> }>}
+ */
+export function startServer({ port = PORT } = {}) {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(port, '127.0.0.1');
+    server.once('error', reject);
+    server.once('listening', () => {
+      server.off('error', reject);
+      console.log(`[server] whose-tiktok listening on http://localhost:${port}`);
+      console.log(`[server] host screen: http://localhost:${port}/host.html`);
+      console.log(`[server] cors: localhost:* + ${GH_PAGES_ORIGIN}`);
+      // Bin any scrape results that can no longer be served. They hold player handles and
+      // video ids, so there is no reason to keep them sitting on disk between games.
+      sweepCache()
+        .then((n) => n && console.log(`[server] cache: removed ${n} stale entr${n === 1 ? 'y' : 'ies'}`))
+        .catch(() => {});
+      // Cold-start the browser once, in the background, so the first real scrape is not
+      // paying for the launch. /health reports "cold" until this resolves.
+      warmup()
+        .then(() => console.log('[server] browser ready'))
+        .catch((e) => console.error('[server] browser warmup failed:', String(e?.message || e)));
 
-async function shutdown() {
-  console.log('\n[server] shutting down');
-  server.close();
-  await closeBrowser();
-  process.exit(0);
+      const stop = async () => {
+        await new Promise((r) => server.close(() => r()));
+        await closeBrowser();
+      };
+      resolve({ server, stop });
+    });
+  });
 }
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+
+// Run as a program (npm start / the .cmd launcher), not when imported by the desktop app.
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  startServer()
+    .then(({ server }) => {
+      async function shutdown() {
+        console.log('\n[server] shutting down');
+        server.close();
+        await closeBrowser();
+        process.exit(0);
+      }
+      process.on('SIGINT', shutdown);
+      process.on('SIGTERM', shutdown);
+    })
+    .catch((err) => {
+      console.error(`[server] could not start: ${String(err?.message || err)}`);
+      process.exit(1);
+    });
+}

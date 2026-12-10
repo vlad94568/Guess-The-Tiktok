@@ -34,7 +34,6 @@
 // rendering at all. The cap and the time budget are preserved — they are applied to
 // the pagination loop instead of to a scroll loop (see LIMITS).
 
-import { chromium } from 'playwright';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -203,11 +202,14 @@ export function clampScrapeOptions({ poolSize, historyDepth } = {}) {
   };
 }
 
-const USER_AGENT =
+export const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 // Persistent profile lives inside .cache/ so it is covered by the single .gitignore entry.
-const USER_DATA_DIR = path.join(HERE, '.cache', 'browser-profile');
+// The desktop app points WHOSE_TIKTOK_DATA_DIR at its per-user data folder instead, because
+// its install folder is read-only (see app/main.mjs).
+const DATA_DIR = process.env.WHOSE_TIKTOK_DATA_DIR || path.join(HERE, '.cache');
+const USER_DATA_DIR = path.join(DATA_DIR, 'browser-profile');
 
 /** Structured error codes. Never leak a stack trace to the client. */
 export const ERRORS = {
@@ -245,20 +247,41 @@ const randomGap = () => LIMITS.MIN_GAP_MS + Math.random() * (LIMITS.MAX_GAP_MS -
 let contextPromise = null;
 let contextReady = false;
 
+/**
+ * Where the browser comes from. Everything below talks to a small Playwright-shaped
+ * surface — ctx.newPage()/close()/on('close'), and on a page: on('request'), goto(),
+ * evaluate(), waitForTimeout(), close() — so the scraping logic is identical whichever
+ * browser drives it.
+ *
+ *   default  headless Chromium via Playwright (the scraper/ folder, the .cmd launcher, tests)
+ *   desktop  Electron's own Chromium (app/electron-browser.mjs), so the installed app needs
+ *            no Playwright and no separate ~150 MB browser download
+ *
+ * Playwright is imported lazily so the desktop build never has to ship it.
+ */
+let launchContext = async ({ userDataDir, userAgent }) => {
+  const { chromium } = await import('playwright');
+  return chromium.launchPersistentContext(userDataDir, {
+    headless: true,
+    userAgent,
+    viewport: { width: 1280, height: 900 },
+    locale: 'en-US',
+    args: ['--disable-blink-features=AutomationControlled'],
+  });
+};
+
+/** Swap the browser backend. Must be called before the first scrape/warmup. */
+export function setBrowserLauncher(fn) {
+  launchContext = fn;
+}
+
 export function browserState() {
   return contextReady ? 'ready' : 'cold';
 }
 
 export async function getContext() {
   if (!contextPromise) {
-    contextPromise = chromium
-      .launchPersistentContext(USER_DATA_DIR, {
-        headless: true,
-        userAgent: USER_AGENT,
-        viewport: { width: 1280, height: 900 },
-        locale: 'en-US',
-        args: ['--disable-blink-features=AutomationControlled'],
-      })
+    contextPromise = launchContext({ userDataDir: USER_DATA_DIR, userAgent: USER_AGENT })
       .then((ctx) => {
         contextReady = true;
         ctx.on('close', () => {

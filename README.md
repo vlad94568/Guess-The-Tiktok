@@ -8,6 +8,24 @@ everyone else votes on whose it is.
   countdown and the leaderboard. The host does not play and does not connect an account.
 - **Player screen** (`play.html`) — phone. Voting buttons and your score. Never shows the video.
 
+## Host a game in 3 steps (Windows)
+
+1. Go to this repo's **[Releases](https://github.com/vlad94568/Guess-The-Tiktok/releases/latest)**
+   page and download **`GuessTheTikTok-Setup-<version>.exe`**.
+2. Run it. It installs in a few seconds, with no questions, and puts **Guess The TikTok** on your
+   Desktop and Start menu.
+   - Windows may show **"Windows protected your PC"** because the app isn't code-signed.
+     Click **More info → Run anyway**. You only have to do this once.
+3. Open **Guess The TikTok**. Your friends scan the QR code on screen with their phones and play.
+
+There is nothing else to install and nothing to set up: no Node.js, no Firebase, no commands.
+**Closing the app ends the game** and deletes everything it scraped.
+
+If something goes wrong, **Game → Open log folder** in the app's menu (press `Alt` if the menu
+is hidden) has `last-session.log`, which describes what happened.
+
+The rest of this README is for people working on the game itself.
+
 ---
 
 ## Read this first: what actually works
@@ -88,6 +106,9 @@ npx firebase-tools deploy --only database
 The rules are the only thing protecting the data — see "Why the Firebase config is in the repo".
 
 ### 4. Host a game (Windows — no commands)
+
+Normal hosts should use the desktop app (see "Host a game in 3 steps" at the top). The
+scripts below run the same game from a clone of the repo, which is handy while developing.
 
 Double-click **`START HERE - Host a game.cmd`**.
 
@@ -502,6 +523,39 @@ nothing — the suite now self-checks against both:
 
 ---
 
+## Desktop app
+
+`app/` wraps the existing pieces in one Electron app; nothing about the game changes.
+
+- **`app/main.mjs`** starts `scraper/server.mjs` in-process on `localhost:8787` (same port and
+  same CORS rules as before) and opens `host.html` in a window.
+- **`app/electron-browser.mjs`** makes the scraper drive Electron's own Chromium instead of
+  Playwright (via `setBrowserLauncher` in `scraper/tiktok.mjs`). It implements just the
+  Playwright calls the scraper uses, on hidden windows sharing a persistent session, so the
+  TikTok logic in `tiktok.mjs` is the same for both. This is why the app needs no Playwright and
+  no separate browser download.
+- Scraped results and the TikTok cookies live in `%APPDATA%\Guess The TikTok\scraper`
+  (`WHOSE_TIKTOK_DATA_DIR`), because the install folder is read-only.
+- **Quitting the app is `STOP`**: it closes the scraper and deletes every scraped result. If
+  the app crashed or was killed, the next launch deletes the leftovers before doing anything.
+- Links that leave the game (for example "watch on TikTok") open in the default browser.
+- The host page detects the app (`window.gttApp`, set by `app/preload.cjs`) and swaps any help
+  text that mentions the `.cmd` files for "close and reopen the app".
+
+```bash
+npm install          # repo root: Electron, electron-builder, express
+npm run app          # run the app from source
+npm run dist         # build dist/GuessTheTikTok-Setup-<version>.exe locally
+```
+
+**Releasing:** bump `version` in `package.json`, then `git tag v<version> && git push --tags`.
+`.github/workflows/release.yml` builds the installer on Windows and publishes it as a GitHub
+Release. The installer isn't signed, so SmartScreen shows the "More info → Run anyway" warning
+described at the top.
+
+The app is Windows-only for now. Electron can build for macOS too, but an unsigned Mac app
+gets blocked by Gatekeeper, which is a worse first impression than SmartScreen.
+
 ## Project layout
 
 ```
@@ -517,6 +571,9 @@ docs/                  static site (GitHub Pages serves this folder)
   js/host.js           host controller
   js/play.js           player controller
 scraper/               LOCAL node service, host machine only
+app/                   desktop app (Electron): runs scraper/ in-process + shows host.html
+build/icon.png         app icon
+.github/workflows/     release.yml builds the installer on a v* tag
 test/                  node --test suites
 database.rules.json
 firebase.json

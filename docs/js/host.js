@@ -22,6 +22,11 @@ import { ping, unlockAudio } from './sound.js';
 
 const SCRAPER = 'http://localhost:8787';
 
+// Inside the desktop app (app/preload.cjs) there are no .cmd files to point people at.
+const IN_APP = Boolean(window.gttApp?.desktop);
+if (IN_APP) document.documentElement.classList.add('in-app');
+const RESTART_HINT = IN_APP ? 'Close and reopen the Guess The TikTok app.' : 'Re-run START HERE - Host a game.cmd.';
+
 /**
  * Where players actually join.
  *
@@ -96,7 +101,7 @@ const ERROR_TEXT = {
   blocked: ['TikTok blocked the request', 'Wait a minute and try again — too many requests too fast.'],
   timeout: ['Timed out', 'Check the internet connection and try again.'],
   scrape_failed: ['Lookup failed', 'Try starting the game again.'],
-  unreachable: ['Helper not reachable', 'Re-run START HERE - Host a game.cmd.'],
+  unreachable: ['Helper not reachable', RESTART_HINT],
 };
 const errorText = (code) => (ERROR_TEXT[code] || [`Error: ${code}`, ''])[0];
 const errorHint = (code) => (ERROR_TEXT[code] || ['', ''])[1];
@@ -175,8 +180,10 @@ async function pollHealth() {
         h.browser === 'ready' ? '' : '— warming up, you can still start'
       }</span>`
     : `<span class="bad">✕ Local helper not running.</span> ` +
-      `<span class="muted">Close this tab and double-click “START HERE - Host a game.cmd”. ` +
-      `If you opened this page in Safari, use Chrome or Edge instead.</span>`;
+      (IN_APP
+        ? `<span class="muted">${RESTART_HINT}</span>`
+        : `<span class="muted">Close this tab and double-click “START HERE - Host a game.cmd”. ` +
+          `If you opened this page in Safari, use Chrome or Edge instead.</span>`);
   refreshStartButton();
 }
 

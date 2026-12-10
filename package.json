@@ -1,0 +1,57 @@
+{
+  "name": "guess-the-tiktok",
+  "productName": "Guess The TikTok",
+  "version": "1.0.0",
+  "description": "Party game: guess whose TikTok it is. Desktop app for the host.",
+  "private": true,
+  "type": "module",
+  "main": "app/main.mjs",
+  "author": "Vlad Ivanov",
+  "license": "UNLICENSED",
+  "scripts": {
+    "app": "electron .",
+    "dist": "electron-builder --win",
+    "release": "electron-builder --win --publish always",
+    "test": "node --test test/game.test.mjs test/qr.test.mjs"
+  },
+  "dependencies": {
+    "express": "^4.22.2"
+  },
+  "devDependencies": {
+    "electron": "^45.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "io.github.vlad94568.guessthetiktok",
+    "productName": "Guess The TikTok",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "app/**",
+      "docs/**",
+      "scraper/*.mjs",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Guess The TikTok",
+      "artifactName": "GuessTheTikTok-Setup-${version}.${ext}"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "vlad94568",
+      "repo": "Guess-The-Tiktok",
+      "releaseType": "release"
+    }
+  }
+}

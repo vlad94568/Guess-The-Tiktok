@@ -1,0 +1,30 @@
+# Builds the Windows installer and attaches it to a GitHub Release.
+#
+# To ship a new version:
+#   1. bump "version" in package.json
+#   2. git tag v<that version> && git push --tags
+# The Release appears under the repo's Releases page with GuessTheTikTok-Setup-<version>.exe.
+name: Release desktop app
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write # electron-builder creates the Release and uploads the installer
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npx electron-builder --win --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
